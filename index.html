@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D Minesweeper</title>
+<style>
+:root{
+  --bg:#10151d; --panel:#171f2a; --border:#2a3545;
+  --text:#e8ecf2; --muted:#9aa7b5;
+  --accent:#378add; --danger:#e25b5a; --good:#3fbf94;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+  display:flex; justify-content:center; min-height:100vh;
+}
+main{width:min(900px,96vw); padding:28px 0 40px}
+h1{font-size:26px; font-weight:500; margin:0 0 4px}
+p.sub{color:var(--muted); font-size:14px; margin:0 0 18px; line-height:1.6}
+#hud{display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px}
+button{
+  background:transparent; color:var(--text); border:1px solid var(--border);
+  border-radius:8px; padding:7px 14px; font-size:14px; cursor:pointer;
+  font-family:inherit;
+}
+button:hover{background:var(--panel)}
+button:active{transform:scale(0.98)}
+button.active{background:var(--accent); border-color:var(--accent); color:#0b1320}
+.stat{font-size:13px; color:var(--muted); padding:0 4px}
+.stat b{color:var(--text); font-weight:500}
+#c3d{
+  width:100%; height:min(62vh,560px); touch-action:none; cursor:grab;
+  border:1px solid var(--border); border-radius:12px; background:#0c1117;
+}
+#status{font-size:14px; color:var(--muted); margin:12px 0 4px; min-height:20px}
+#status.bad{color:var(--danger)}
+#status.good{color:var(--good)}
+p.help{font-size:13px; color:var(--muted); margin:4px 0 0; line-height:1.7}
+footer{font-size:12px; color:var(--muted); margin-top:24px; opacity:.7}
+@media (max-width:600px){ #c3d{height:72vw} h1{font-size:22px} }
+</style>
+</head>
+<body>
+<main>
+<h1>3D Minesweeper</h1>
+<p class="sub">Classic Minesweeper in a cube. Numbers count mines in all 26 neighbouring cells, including diagonals through the interior. The first click is always safe.</p>
+
+<div id="hud">
+  <button id="b-easy" class="active">Easy</button>
+  <button id="b-medium">Medium</button>
+  <button id="b-hard">Hard</button>
+  <span class="stat">Mines left: <b id="minesleft">8</b></span>
+  <span class="stat">Time: <b id="time">0s</b></span>
+  <button id="flagbtn" aria-pressed="false">Flag mode: off</button>
+  <button id="resetbtn">New game</button>
+</div>
+
+<div id="c3d"></div>
+<p id="status">Click a cube to start.</p>
+<p class="help">Drag to rotate &middot; scroll to zoom &middot; click to reveal &middot; right-click (or flag mode) to flag</p>
+
+<footer>Easy 4&times;4&times;4 / 8 mines &middot; Medium 5&times;5&times;5 / 16 &middot; Hard 6&times;6&times;6 / 30 &middot; Built with three.js</footer>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+var DIFFS={easy:{n:4,m:8},medium:{n:5,m:16},hard:{n:6,m:30}};
+var PAL=['#69b1f2','#8fd14f','#f07a7a','#b3a7ff','#f2b04e','#4ed3a6','#f08fb5','#aab4c0'];
+var diff='easy',n,mineTotal,grid,cubes,revealed,flags,over,placed,flagMode=false;
+var seconds=0,tInt=null;
+var minesEl=document.getElementById('minesleft'),timeEl=document.getElementById('time'),statusEl=document.getElementById('status');
+var root=document.getElementById('c3d');
+
+var scene=new THREE.Scene();
+var camera=new THREE.PerspectiveCamera(50,1,0.1,100);
+var renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+root.appendChild(renderer.domElement);
+function fit(){
+  var w=root.clientWidth,h=root.clientHeight;
+  camera.aspect=w/h; camera.updateProjectionMatrix(); renderer.setSize(w,h);
+}
+scene.add(new THREE.AmbientLight(0xffffff,0.55));
+var dl=new THREE.DirectionalLight(0xffffff,0.75); dl.position.set(5,8,6); scene.add(dl);
+var dl2=new THREE.DirectionalLight(0xffffff,0.3); dl2.position.set(-6,-4,-5); scene.add(dl2);
+var group=new THREE.Group(); scene.add(group);
+group.rotation.set(0.45,0.65,0);
+var geo=new THREE.BoxGeometry(0.82,0.82,0.82);
+var ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
+
+function key(x,y,z){return x+','+y+','+z}
+function nbrs(c){
+  var out=[];
+  for(var dx=-1;dx<=1;dx++)for(var dy=-1;dy<=1;dy++)for(var dz=-1;dz<=1;dz++){
+    if(!dx&&!dy&&!dz)continue;
+    var t=grid[key(c.x+dx,c.y+dy,c.z+dz)];
+    if(t)out.push(t);
+  }
+  return out;
+}
+function cnt(c){var k=0,ns=nbrs(c);for(var i=0;i<ns.length;i++)if(ns[i].mine)k++;return k}
+function status(msg,kind){statusEl.textContent=msg;statusEl.className=kind||''}
+function startTimer(){if(tInt)return;tInt=setInterval(function(){seconds++;timeEl.textContent=seconds+'s'},1000)}
+function stopTimer(){clearInterval(tInt);tInt=null}
+function updateHUD(){minesEl.textContent=Math.max(mineTotal-flags,0)}
+
+function makeSprite(k){
+  var cv=document.createElement('canvas'); cv.width=cv.height=128;
+  var g=cv.getContext('2d');
+  g.beginPath(); g.arc(64,64,46,0,Math.PI*2);
+  g.fillStyle='rgba(16,21,29,0.88)'; g.fill();
+  g.lineWidth=4; g.strokeStyle='rgba(255,255,255,0.25)'; g.stroke();
+  g.font='500 '+(k>9?'52':'64')+'px sans-serif';
+  g.textAlign='center'; g.textBaseline='middle';
+  g.fillStyle=PAL[Math.min(k,8)-1]; g.fillText(k,64,68);
+  var sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),transparent:true}));
+  sp.scale.set(0.55,0.55,1);
+  return sp;
+}
+
+function build(){
+  while(group.children.length){
+    var o=group.children.pop();
+    if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose()}
+  }
+  grid={};cubes=[];revealed=0;flags=0;over=false;placed=false;
+  stopTimer();seconds=0;timeEl.textContent='0s';
+  n=DIFFS[diff].n;mineTotal=DIFFS[diff].m;
+  for(var x=0;x<n;x++)for(var y=0;y<n;y++)for(var z=0;z<n;z++){
+    var col=new THREE.Color().setHSL(0.58,0.45,0.5+0.14*z/n);
+    var mat=new THREE.MeshLambertMaterial({color:col});
+    var m=new THREE.Mesh(geo,mat);
+    m.position.set(x-(n-1)/2,y-(n-1)/2,z-(n-1)/2);
+    var cell={x:x,y:y,z:z,mine:false,rev:false,flag:false,mesh:m,base:col.getHex()};
+    m.userData.cell=cell; grid[key(x,y,z)]=cell; group.add(m); cubes.push(m);
+  }
+  camera.position.set(0,0,n*2.5); camera.lookAt(0,0,0);
+  updateHUD(); status('Click a cube to start.');
+}
+
+function placeMines(first){
+  var banned={}; banned[key(first.x,first.y,first.z)]=1;
+  var ns=nbrs(first);
+  for(var i=0;i<ns.length;i++)banned[key(ns[i].x,ns[i].y,ns[i].z)]=1;
+  var pool=[];
+  for(var k in grid)if(!banned[k])pool.push(grid[k]);
+  for(var j=pool.length-1;j>0;j--){
+    var r=Math.floor(Math.random()*(j+1));
+    var t=pool[j];pool[j]=pool[r];pool[r]=t;
+  }
+  for(var q=0;q<mineTotal;q++)pool[q].mine=true;
+}
+
+function lose(c){
+  over=true; stopTimer();
+  for(var k in grid){
+    var cell=grid[k];
+    if(cell.mine&&!cell.rev){cell.mesh.material.color.set('#e25b5a');cell.mesh.material.emissive.set('#5a1010')}
+  }
+  c.mesh.material.color.set('#7d1f1f');
+  status('Boom - that was a mine. Time: '+seconds+'s. Hit New game to retry.','bad');
+}
+
+function checkWin(){
+  if(revealed===n*n*n-mineTotal){
+    over=true; stopTimer();
+    for(var k in grid){
+      var cell=grid[k];
+      if(!cell.rev){cell.mesh.material.color.set('#3fbf94');cell.mesh.material.emissive.set('#0a3a2c')}
+    }
+    status('You win! All mines found in '+seconds+'s.','good');
+  }
+}
+
+function revealCell(c){
+  if(over||c.rev||c.flag)return;
+  if(!placed){placeMines(c);placed=true;startTimer()}
+  if(c.mine){lose(c);return}
+  var stack=[c];
+  while(stack.length){
+    var cur=stack.pop();
+    if(cur.rev||cur.flag||cur.mine)continue;
+    cur.rev=true; revealed++;
+    group.remove(cur.mesh); cur.mesh.material.dispose();
+    var k=cnt(cur);
+    if(k>0){
+      var sp=makeSprite(k); sp.position.copy(cur.mesh.position); group.add(sp);
+    }else{
+      var ns=nbrs(cur);
+      for(var i=0;i<ns.length;i++)if(!ns[i].rev&&!ns[i].mine&&!ns[i].flag)stack.push(ns[i]);
+    }
+  }
+  checkWin();
+}
+
+function toggleFlag(c){
+  if(over||c.rev)return;
+  c.flag=!c.flag; flags+=c.flag?1:-1;
+  c.mesh.material.color.set(c.flag?'#e0823f':'#000000');
+  if(!c.flag)c.mesh.material.color.setHex(c.base);
+  updateHUD();
+}
+
+function pick(e){
+  var r=renderer.domElement.getBoundingClientRect();
+  ndc.x=((e.clientX-r.left)/r.width)*2-1;
+  ndc.y=-((e.clientY-r.top)/r.height)*2+1;
+  ray.setFromCamera(ndc,camera);
+  var targets=cubes.filter(function(m){return !m.userData.cell.rev});
+  var hit=ray.intersectObjects(targets);
+  return hit.length?hit[0].object.userData.cell:null;
+}
+
+var hovered=null;
+function hover(e){
+  var c=pick(e);
+  if(hovered&&hovered!==c){if(!over)hovered.mesh.material.emissive.set('#000000');hovered=null}
+  if(c&&!over){c.mesh.material.emissive.set('#22344c');hovered=c;root.style.cursor='pointer'}
+  else root.style.cursor='grab';
+}
+
+var down=false,lx=0,ly=0,moved=0;
+var el=renderer.domElement;
+el.addEventListener('pointerdown',function(e){down=true;moved=0;lx=e.clientX;ly=e.clientY;el.setPointerCapture(e.pointerId)});
+el.addEventListener('pointermove',function(e){
+  if(down){
+    var dx=e.clientX-lx,dy=e.clientY-ly;
+    moved+=Math.abs(dx)+Math.abs(dy);
+    group.rotation.y+=dx*0.008; group.rotation.x+=dy*0.008;
+    lx=e.clientX; ly=e.clientY;
+  }else hover(e);
+});
+el.addEventListener('pointerup',function(e){
+  down=false;
+  if(moved<6&&e.button===0){
+    var c=pick(e);
+    if(c){if(flagMode)toggleFlag(c);else revealCell(c)}
+  }
+});
+el.addEventListener('contextmenu',function(e){
+  e.preventDefault();
+  var c=pick(e);
+  if(c)toggleFlag(c);
+});
+el.addEventListener('wheel',function(e){
+  e.preventDefault();
+  camera.position.z=Math.min(Math.max(camera.position.z*(1+e.deltaY*0.001),3),45);
+},{passive:false});
+
+['easy','medium','hard'].forEach(function(d){
+  document.getElementById('b-'+d).addEventListener('click',function(){
+    diff=d;
+    ['easy','medium','hard'].forEach(function(x){
+      document.getElementById('b-'+x).classList.toggle('active',x===d);
+    });
+    build();
+  });
+});
+var fb=document.getElementById('flagbtn');
+fb.addEventListener('click',function(){
+  flagMode=!flagMode;
+  fb.setAttribute('aria-pressed',String(flagMode));
+  fb.textContent='Flag mode: '+(flagMode?'on':'off');
+  fb.classList.toggle('active',flagMode);
+});
+document.getElementById('resetbtn').addEventListener('click',build);
+window.addEventListener('resize',fit);
+
+fit(); build();
+(function loop(){requestAnimationFrame(loop);renderer.render(scene,camera)})();
+})();
+</script>
+</body>
+</html>
